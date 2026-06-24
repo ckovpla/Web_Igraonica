@@ -38,7 +38,7 @@ const CartScreen = () => {
                       <div className='d-flex align-items-center justify-content-center rounded'
                         style={{ height: 60, background: 'rgba(0,255,136,0.05)', fontSize: 36 }}>
                         {item.image?.startsWith('http')
-                          ? <Image src={item.image} fluid rounded />
+                          ? <Image src={item.image} fluid rounded onError={(e) => { e.target.onerror = null; e.target.src = `https://placehold.co/100x100/16181c/00ff88?text=${encodeURIComponent(item.name)}`; }} />
                           : item.image || '📦'}
                       </div>
                     </Col>

@@ -1,170 +1,131 @@
 import { useState } from 'react';
-import { Container, Button, Form, Row, Col } from 'react-bootstrap';
+import { Container, Row, Col, Form, Button } from 'react-bootstrap';
 import { useSelector } from 'react-redux';
-import { Link } from 'react-router-dom';
+import { toast } from 'react-toastify';
+import { FaStar, FaRegStar } from 'react-icons/fa';
+import { useGetReviewsQuery, useCreateReviewMutation } from '../slices/reviewsApiSlice';
+import { useGetProductsQuery } from '../slices/productsApiSlice';
+import Loader from '../components/Loader';
+import Message from '../components/Message';
 
-const MOCK_IGRAONICE = [
-  { _id: 'r1', username: 'ProGamer99', rating: 5, text: 'Fantastična oprema, brzina interneta odlična. Dolazim svake nedelje!', createdAt: '2024-11-15', igraonica: 'GameZone Novi Sad' },
-  { _id: 'r2', username: 'NinjaStreamer', rating: 4, text: 'Odlično mesto za igranje. Jedina mana je parking. Inače vrhunski servis.', createdAt: '2024-11-10', igraonica: 'GameZone Novi Sad' },
-  { _id: 'r3', username: 'CasualPlayer', rating: 5, text: 'Veoma ljubazno osoblje i čiste prostorije. Preporučujem svima!', createdAt: '2024-11-05', igraonica: 'Arena BGD' },
-];
-const MOCK_PROIZVODI = [
-  { _id: 'p1', username: 'ESportsKing', rating: 5, text: 'Logitech G Pro X Superlight je neverovatno lagan. Senzor je precizan.', createdAt: '2024-11-12', proizvod: 'Logitech G Pro X Superlight' },
-  { _id: 'p2', username: 'StreamerPro', rating: 4, text: 'SteelSeries Apex Pro je odlična tastatura, switch-evi su posebni.', createdAt: '2024-11-08', proizvod: 'SteelSeries Apex Pro TKL' },
-  { _id: 'p3', username: 'NightOwl', rating: 5, text: 'HyperX Cloud Alpha je udobna i zvuk je odličan za tu cenu!', createdAt: '2024-10-30', proizvod: 'HyperX Cloud Alpha' },
-];
-const IGRAONICE_OPCIJE = ['GameZone Novi Sad', 'Arena BGD', 'Pixel Centar', 'CyberCafe NS'];
-const PROIZVODI_OPCIJE = ['Logitech G Pro X Superlight', 'SteelSeries Apex Pro TKL', 'HyperX Cloud Alpha', 'BenQ ZOWIE XL2546K', 'Drugi proizvod'];
+const IGRAONICE = ['GameZone Novi Sad', 'GameZone Centar', 'GameZone Zemun'];
 
-const StarRating = ({ value, onChange }) => (
-  <div className='d-flex gap-1'>
+const Stars = ({ value, onChange }) => (
+  <div className='d-flex gap-1 mb-3'>
     {[1,2,3,4,5].map((s) => (
-      <span key={s} style={{ fontSize: 26, cursor: onChange ? 'pointer' : 'default', color: s <= value ? '#ffd700' : 'var(--neon-dim)', transition: 'color 0.15s' }}
-        onClick={() => onChange && onChange(s)}>★</span>
-    ))}
-  </div>
-);
-
-const ReviewCard = ({ r, type }) => (
-  <div className='card-dark'>
-    <div className='d-flex justify-content-between align-items-start mb-2'>
-      <div className='d-flex align-items-center gap-3'>
-        <div className='d-flex align-items-center justify-content-center rounded-circle fw-bold'
-          style={{ width: 42, height: 42, background: 'rgba(0,255,136,0.1)', border: '1px solid var(--neon)', color: 'var(--neon)', fontSize: 15, flexShrink: 0 }}>
-          {r.username[0].toUpperCase()}
-        </div>
-        <div>
-          <p className='fw-semibold mb-0'>{r.username}</p>
-          <StarRating value={r.rating} />
-        </div>
-      </div>
-      <span className='text-sub' style={{ fontSize: '0.75rem' }}>{r.createdAt}</span>
-    </div>
-    <div className='mb-2'>
-      <span className='badge' style={{ background: 'rgba(0,255,136,0.1)', color: 'var(--neon)', fontSize: '0.7rem' }}>
-        {type === 'igraonica' ? `🏢 ${r.igraonica}` : `🛒 ${r.proizvod}`}
+      <span key={s} onClick={() => onChange && onChange(s)} style={{ cursor: onChange ? 'pointer' : 'default', fontSize: '1.4rem' }}>
+        {value >= s ? <FaStar color='#ffd700' /> : <FaRegStar color='#555' />}
       </span>
-    </div>
-    <p className='text-sub small mb-0'>{r.text}</p>
+    ))}
   </div>
 );
 
 const ReviewsScreen = () => {
   const { userInfo } = useSelector((s) => s.auth);
-  const [activeTab, setActiveTab] = useState('igraonice');
-  const [igraonice, setIgraonice] = useState(MOCK_IGRAONICE);
-  const [proizvodi, setProizvodi] = useState(MOCK_PROIZVODI);
-  const [formI, setFormI] = useState({ rating: 5, text: '', igraonica: IGRAONICE_OPCIJE[0] });
-  const [formP, setFormP] = useState({ rating: 5, text: '', proizvod: PROIZVODI_OPCIJE[0] });
-  const [msg, setMsg] = useState('');
+  const [tab, setTab] = useState('igraonica');
+  const [form, setForm] = useState({ target: '', rating: 0, comment: '' });
 
-  const reviews = activeTab === 'igraonice' ? igraonice : proizvodi;
-  const avg = reviews.length ? reviews.reduce((s, r) => s + r.rating, 0) / reviews.length : 0;
-  const showMsg = (t) => { setMsg(t); setTimeout(() => setMsg(''), 3000); };
+  const { data: reviews, isLoading, error } = useGetReviewsQuery({});
+  const { data: products } = useGetProductsQuery({});
+  const [createReview, { isLoading: creating }] = useCreateReviewMutation();
 
-  const handleSubmitIgraonica = (e) => {
+  const filtered = (reviews || []).filter((r) => r.type === tab);
+  const avg = filtered.length ? (filtered.reduce((a, r) => a + r.rating, 0) / filtered.length).toFixed(1) : null;
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    setIgraonice(prev => [{ _id: Date.now().toString(), username: userInfo.name, ...formI, createdAt: new Date().toISOString().split('T')[0] }, ...prev]);
-    setFormI({ rating: 5, text: '', igraonica: IGRAONICE_OPCIJE[0] });
-    showMsg('✓ Recenzija igraonice uspešno dodata!');
-  };
-  const handleSubmitProizvod = (e) => {
-    e.preventDefault();
-    setProizvodi(prev => [{ _id: Date.now().toString(), username: userInfo.name, ...formP, createdAt: new Date().toISOString().split('T')[0] }, ...prev]);
-    setFormP({ rating: 5, text: '', proizvod: PROIZVODI_OPCIJE[0] });
-    showMsg('✓ Recenzija proizvoda uspešno dodata!');
+    if (!form.rating) { toast.error('Izaberi ocenu!'); return; }
+    if (!form.target) { toast.error('Izaberi stavku!'); return; }
+    try {
+      await createReview({ type: tab, target: form.target, rating: form.rating, comment: form.comment }).unwrap();
+      toast.success('Recenzija objavljena!');
+      setForm({ target: '', rating: 0, comment: '' });
+    } catch (err) {
+      toast.error(err?.data?.message || 'Greška');
+    }
   };
 
   return (
-    <Container className='py-5' style={{ maxWidth: 820 }}>
-      <div className='mb-5'>
-        <p className='text-uppercase small fw-bold mb-1' style={{ color: 'var(--neon)', letterSpacing: '0.2em' }}>Iskustva igrača</p>
-        <h1 className='fw-bold display-5'>Recenzije <span style={{ color: 'var(--neon)' }}>korisnika</span></h1>
+    <div>
+      <div style={{ background: 'var(--bg-card)', borderBottom: '1px solid var(--neon-dim)' }}>
+        <Container className='py-5'>
+          <p className='text-uppercase small fw-bold mb-2' style={{ color: 'var(--neon)', letterSpacing: '0.2em' }}>Iskustva igrača</p>
+          <h1 className='fw-bold display-5 mb-2'>⭐ <span style={{ color: 'var(--neon)' }}>Recenzije</span></h1>
+          {avg && <p className='text-sub mb-0'>Prosečna ocena: <strong style={{ color: 'var(--neon)' }}>{avg}/5.0</strong> · {filtered.length} recenzija</p>}
+        </Container>
       </div>
+      <Container className='py-5'>
+        <div className='d-flex gap-2 mb-5'>
+          {[{ key: 'igraonica', label: '🏢 Igraonice' }, { key: 'proizvod', label: '🛒 Proizvodi' }].map((t) => (
+            <button key={t.key} onClick={() => setTab(t.key)}
+              style={{ background: tab === t.key ? 'var(--neon)' : 'rgba(255,255,255,0.05)', border: `1px solid ${tab === t.key ? 'var(--neon)' : 'rgba(255,255,255,0.1)'}`, color: tab === t.key ? '#000' : 'var(--text-sub)', padding: '8px 20px', borderRadius: 8, cursor: 'pointer', fontWeight: tab === t.key ? 700 : 400 }}>
+              {t.label}
+            </button>
+          ))}
+        </div>
 
-      <div className='d-flex gap-2 mb-5'>
-        {['igraonice', 'proizvodi'].map((tab) => (
-          <Button key={tab} className={activeTab === tab ? 'btn-neon border-0' : ''} variant={activeTab === tab ? undefined : 'outline-secondary'}
-            onClick={() => setActiveTab(tab)}>
-            {tab === 'igraonice' ? '🏢 Igraonice' : '🛒 Proizvodi'}
-          </Button>
-        ))}
-      </div>
-
-      <div className='card-dark mb-5 text-center'>
-        <div style={{ fontSize: 56, fontWeight: 900, color: 'var(--neon)' }}>{avg.toFixed(1)}</div>
-        <StarRating value={Math.round(avg)} />
-        <p className='text-sub small mt-2'>{reviews.length} recenzija — {activeTab}</p>
-      </div>
-
-      {msg && <div className='alert py-2 small mb-4' style={{ background: 'rgba(0,255,136,0.1)', border: '1px solid var(--neon-dim)', color: 'var(--neon)' }}>{msg}</div>}
-
-      {activeTab === 'igraonice' && (
-        <>
-          {userInfo ? (
-            <div className='card-dark mb-5'>
-              <h5 className='fw-bold mb-3'>Oceni igraonicu</h5>
-              <Form onSubmit={handleSubmitIgraonica}>
-                <Form.Group className='mb-3'>
-                  <Form.Label className='small fw-semibold'>Igraonica</Form.Label>
-                  <Form.Select className='form-control-dark' value={formI.igraonica} onChange={e => setFormI({ ...formI, igraonica: e.target.value })}>
-                    {IGRAONICE_OPCIJE.map(o => <option key={o}>{o}</option>)}
+        {userInfo ? (
+          <div className='card-dark p-4 mb-5' style={{ border: '1px solid var(--neon-dim)' }}>
+            <h5 className='fw-bold mb-3'>✍️ Dodaj recenziju</h5>
+            <Form onSubmit={handleSubmit}>
+              <Row className='g-3'>
+                <Col md={6}>
+                  <Form.Label className='small fw-semibold'>{tab === 'igraonica' ? 'Igraonica' : 'Proizvod'}</Form.Label>
+                  <Form.Select className='form-control-dark' value={form.target}
+                    onChange={(e) => setForm({ ...form, target: e.target.value })} required>
+                    <option value=''>-- Izaberi --</option>
+                    {tab === 'igraonica'
+                      ? IGRAONICE.map((i) => <option key={i}>{i}</option>)
+                      : (products || []).map((p) => <option key={p._id} value={p.name}>{p.name}</option>)}
                   </Form.Select>
-                </Form.Group>
-                <Form.Group className='mb-3'>
+                </Col>
+                <Col md={6}>
                   <Form.Label className='small fw-semibold'>Ocena</Form.Label>
-                  <StarRating value={formI.rating} onChange={v => setFormI({ ...formI, rating: v })} />
-                </Form.Group>
-                <Form.Group className='mb-3'>
+                  <Stars value={form.rating} onChange={(v) => setForm({ ...form, rating: v })} />
+                </Col>
+                <Col md={12}>
                   <Form.Label className='small fw-semibold'>Komentar</Form.Label>
-                  <Form.Control as='textarea' rows={3} className='form-control-dark' placeholder='Podeli iskustvo...' value={formI.text} onChange={e => setFormI({ ...formI, text: e.target.value })} required />
-                </Form.Group>
-                <Button type='submit' className='btn-neon border-0'>Objavi recenziju</Button>
-              </Form>
-            </div>
-          ) : (
-            <div className='card-dark mb-5 text-center py-4'>
-              <p className='text-sub mb-2'>Prijavite se da biste ostavili recenziju.</p>
-              <Link to='/login' className='btn btn-sm btn-neon border-0'>Prijavi se</Link>
-            </div>
-          )}
-          <div className='d-flex flex-column gap-3'>{igraonice.map(r => <ReviewCard key={r._id} r={r} type='igraonica' />)}</div>
-        </>
-      )}
+                  <Form.Control as='textarea' rows={3} className='form-control-dark' placeholder='Podeli iskustvo...'
+                    value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} required />
+                </Col>
+              </Row>
+              <Button type='submit' className='btn-neon border-0 mt-3' disabled={creating}>
+                {creating ? 'Slanje...' : 'Objavi recenziju'}
+              </Button>
+            </Form>
+          </div>
+        ) : (
+          <Message variant='secondary'>Prijavite se da biste ostavili recenziju.</Message>
+        )}
 
-      {activeTab === 'proizvodi' && (
-        <>
-          {userInfo ? (
-            <div className='card-dark mb-5'>
-              <h5 className='fw-bold mb-3'>Oceni proizvod</h5>
-              <Form onSubmit={handleSubmitProizvod}>
-                <Form.Group className='mb-3'>
-                  <Form.Label className='small fw-semibold'>Proizvod</Form.Label>
-                  <Form.Select className='form-control-dark' value={formP.proizvod} onChange={e => setFormP({ ...formP, proizvod: e.target.value })}>
-                    {PROIZVODI_OPCIJE.map(o => <option key={o}>{o}</option>)}
-                  </Form.Select>
-                </Form.Group>
-                <Form.Group className='mb-3'>
-                  <Form.Label className='small fw-semibold'>Ocena</Form.Label>
-                  <StarRating value={formP.rating} onChange={v => setFormP({ ...formP, rating: v })} />
-                </Form.Group>
-                <Form.Group className='mb-3'>
-                  <Form.Label className='small fw-semibold'>Komentar</Form.Label>
-                  <Form.Control as='textarea' rows={3} className='form-control-dark' placeholder='Kako ti se sviđa ovaj proizvod?' value={formP.text} onChange={e => setFormP({ ...formP, text: e.target.value })} required />
-                </Form.Group>
-                <Button type='submit' className='btn-neon border-0'>Objavi recenziju</Button>
-              </Form>
-            </div>
-          ) : (
-            <div className='card-dark mb-5 text-center py-4'>
-              <p className='text-sub mb-2'>Prijavite se da biste ostavili recenziju.</p>
-              <Link to='/login' className='btn btn-sm btn-neon border-0'>Prijavi se</Link>
-            </div>
-          )}
-          <div className='d-flex flex-column gap-3'>{proizvodi.map(r => <ReviewCard key={r._id} r={r} type='proizvod' />)}</div>
-        </>
-      )}
-    </Container>
+        {isLoading ? <Loader /> : error ? (
+          <Message variant='danger'>Greška pri učitavanju recenzija.</Message>
+        ) : filtered.length === 0 ? (
+          <div className='text-center py-5'><div style={{ fontSize: 56 }}>⭐</div><p className='text-sub mt-3'>Nema recenzija. Budite prvi!</p></div>
+        ) : (
+          <Row className='g-3'>
+            {filtered.map((r) => (
+              <Col key={r._id} md={6}>
+                <div className='card-dark p-4'>
+                  <div className='d-flex align-items-center gap-3 mb-2'>
+                    <div style={{ width: 40, height: 40, borderRadius: '50%', background: 'linear-gradient(135deg, var(--neon), #00cfff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, color: '#000', flexShrink: 0 }}>
+                      {r.userName?.charAt(0).toUpperCase()}
+                    </div>
+                    <div>
+                      <div className='fw-bold'>{r.userName}</div>
+                      <div className='text-sub' style={{ fontSize: '0.75rem' }}>{r.target}</div>
+                    </div>
+                    <div className='ms-auto text-sub' style={{ fontSize: '0.75rem' }}>{new Date(r.createdAt).toLocaleDateString('sr-RS')}</div>
+                  </div>
+                  <Stars value={r.rating} />
+                  <p className='text-sub mb-0' style={{ lineHeight: 1.6 }}>{r.comment}</p>
+                </div>
+              </Col>
+            ))}
+          </Row>
+        )}
+      </Container>
+    </div>
   );
 };
 

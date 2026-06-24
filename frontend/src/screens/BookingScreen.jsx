@@ -1,404 +1,340 @@
 import { useState, useEffect } from 'react';
-import { Container, Row, Col } from 'react-bootstrap';
+import { Container, Row, Col, Form, Badge } from 'react-bootstrap';
 import { useSelector } from 'react-redux';
-import { FaDesktop, FaCrown, FaClock, FaCheckCircle, FaTimesCircle, FaWrench, FaCreditCard, FaHistory, FaCoins } from 'react-icons/fa';
+import { Link } from 'react-router-dom';
+import { toast } from 'react-toastify';
+import { Elements } from '@stripe/react-stripe-js';
+import { FaDesktop, FaCrown, FaShieldAlt, FaClock } from 'react-icons/fa';
+import { useGetComputersQuery } from '../slices/computersApiSlice';
+import { useCreateBookingMutation, useCreatePaymentIntentMutation, useGetMyBookingsQuery, useEndBookingMutation } from '../slices/bookingsApiSlice';
+import { stripePromise } from '../stripeConfig';
+import StripeCheckoutForm from '../components/StripeCheckoutForm';
+import Loader from '../components/Loader';
+import Message from '../components/Message';
 
-const COMPUTERS = [
-  { id: 1, name: 'PC-01', type: 'premium', status: 'free' },
-  { id: 2, name: 'PC-02', type: 'premium', status: 'busy', remaining: 42 },
-  { id: 3, name: 'PC-03', type: 'premium', status: 'free' },
-  { id: 4, name: 'PC-04', type: 'premium', status: 'service' },
-  { id: 5, name: 'PC-05', type: 'premium', status: 'free' },
-  { id: 6, name: 'PC-06', type: 'premium', status: 'busy', remaining: 15 },
-  { id: 7, name: 'PC-07', type: 'standard', status: 'free' },
-  { id: 8, name: 'PC-08', type: 'standard', status: 'free' },
-  { id: 9, name: 'PC-09', type: 'standard', status: 'busy', remaining: 58 },
-  { id: 10, name: 'PC-10', type: 'standard', status: 'free' },
-  { id: 11, name: 'PC-11', type: 'standard', status: 'free' },
-  { id: 12, name: 'PC-12', type: 'standard', status: 'service' },
-];
-
-const PRICES = {
-  premium: { 1: 300, 2: 550, 3: 780, 5: 1200 },
-  standard: { 1: 180, 2: 330, 3: 470, 5: 720 },
+const PC_META = {
+  Premium: { color: '#a78bfa', colorDim: 'rgba(167,139,250,0.15)', icon: <FaCrown />, pricePerHour: 600 },
+  Standard: { color: '#60a5fa', colorDim: 'rgba(96,165,250,0.15)', icon: <FaShieldAlt />, pricePerHour: 350 },
 };
 
-const STATUS_CONFIG = {
-  free: { label: 'Slobodan', color: '#22c55e', icon: <FaCheckCircle /> },
-  busy: { label: 'Zauzet', color: '#ef4444', icon: <FaTimesCircle /> },
-  service: { label: 'Servis', color: '#f59e0b', icon: <FaWrench /> },
+// Normalizuje tip računara bez obzira na velika/mala slova iz baze.
+// Ako tip ne postoji uopšte, vraća Standard kao bezbedan fallback umesto
+// da sruši stranicu sa "Cannot read properties of undefined".
+const getPcMeta = (type) => {
+  if (!type) return PC_META.Standard;
+  const normalized = String(type).trim().toLowerCase();
+  if (normalized === 'premium') return PC_META.Premium;
+  return PC_META.Standard;
 };
 
-const DURATION_OPTIONS = [1, 2, 3, 5];
+// Live countdown timer
+const Timer = ({ booking, onEnd }) => {
+  const startTime = new Date(booking.createdAt).getTime();
+  const totalMs = booking.hours * 3600 * 1000;
+  const calc = () => Math.max(0, Math.floor((startTime + totalMs - Date.now()) / 1000));
+  const [secs, setSecs] = useState(calc);
 
-const MOCK_HISTORY = [
-  { id: 1, pc: 'PC-01', type: 'premium', hours: 2, paid: 550, date: '26.05.2026', time: '14:30' },
-  { id: 2, pc: 'PC-08', type: 'standard', hours: 1, paid: 180, date: '24.05.2026', time: '18:00' },
-  { id: 3, pc: 'PC-03', type: 'premium', hours: 3, paid: 780, date: '20.05.2026', time: '16:15' },
-];
-
-export default function BookingScreen() {
-  const { userInfo } = useSelector((state) => state.auth);
-  const [computers, setComputers] = useState(COMPUTERS);
-  const [selected, setSelected] = useState(null);
-  const [duration, setDuration] = useState(1);
-  const [step, setStep] = useState('select'); // select | confirm | payment | success
-  const [activeTab, setActiveTab] = useState('book'); // book | myTime | history
-  const [payMethod, setPayMethod] = useState('card');
-  const [cardNum, setCardNum] = useState('');
-  const [myActiveBooking, setMyActiveBooking] = useState(null);
-  const [history, setHistory] = useState(MOCK_HISTORY);
-  const [countdown, setCountdown] = useState(null);
-  const [filterType, setFilterType] = useState('all');
-
-  // Countdown timer za aktivnu rezervaciju
   useEffect(() => {
-    if (!myActiveBooking) return;
-    const interval = setInterval(() => {
-      setMyActiveBooking(prev => {
-        if (!prev) return null;
-        const remaining = prev.remaining - 1;
-        if (remaining <= 0) {
-          clearInterval(interval);
-          return null;
-        }
-        return { ...prev, remaining };
-      });
-    }, 60000); // svakih minut
-    return () => clearInterval(interval);
-  }, [myActiveBooking]);
+    const t = setInterval(() => {
+      const remaining = calc();
+      setSecs(remaining);
+      if (remaining === 0) { clearInterval(t); toast.info('⏰ Sesija istekla!'); }
+    }, 1000);
+    return () => clearInterval(t);
+  }, []);
 
-  const getPrice = () => {
-    if (!selected) return 0;
-    return PRICES[selected.type][duration];
-  };
-
-  const handleSelect = (pc) => {
-    if (pc.status !== 'free') return;
-    setSelected(pc);
-    setStep('confirm');
-  };
-
-  const handlePayment = () => {
-    // Simulacija plaćanja
-    const newBooking = {
-      pc: selected.name,
-      type: selected.type,
-      hours: duration,
-      paid: getPrice(),
-      remaining: duration * 60, // minuta
-      date: new Date().toLocaleDateString('sr-RS'),
-      time: new Date().toLocaleTimeString('sr-RS', { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setComputers(prev =>
-      prev.map(c => c.id === selected.id ? { ...c, status: 'busy', remaining: duration * 60 } : c)
-    );
-    setMyActiveBooking(newBooking);
-    setHistory(prev => [{ id: Date.now(), ...newBooking }, ...prev]);
-    setStep('success');
-    setActiveTab('myTime');
-  };
-
-  const filteredComputers = computers.filter(c =>
-    filterType === 'all' ? true : c.type === filterType
-  );
-
-  const freeCount = computers.filter(c => c.status === 'free').length;
-  const busyCount = computers.filter(c => c.status === 'busy').length;
-
-  const formatTime = (minutes) => {
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    return h > 0 ? `${h}h ${m}min` : `${m}min`;
-  };
-
-  const progressPercent = myActiveBooking
-    ? ((myActiveBooking.hours * 60 - myActiveBooking.remaining) / (myActiveBooking.hours * 60)) * 100
-    : 0;
+  const h = String(Math.floor(secs / 3600)).padStart(2, '0');
+  const m = String(Math.floor((secs % 3600) / 60)).padStart(2, '0');
+  const s = String(secs % 60).padStart(2, '0');
+  const pct = (secs / (booking.hours * 3600)) * 100;
+  const pc = getPcMeta(booking.computerType);
 
   return (
-    <div className="booking-screen">
-      <Container>
-        {/* Header */}
-        <div className="booking-header">
-          <h1 className="booking-title">
-            <FaClock className="me-2" style={{ color: 'var(--neon-cyan)' }} />
-            Rezervacija Računara
-          </h1>
-          <p className="booking-subtitle">Rezerviši, uplati i igraj — sve online</p>
-
-          {/* Stats */}
-          <div className="booking-stats">
-            <div className="stat-pill free"><FaCheckCircle /> {freeCount} Slobodnih</div>
-            <div className="stat-pill busy"><FaTimesCircle /> {busyCount} Zauzetih</div>
-            <div className="stat-pill service"><FaWrench /> {computers.filter(c => c.status === 'service').length} Servis</div>
+    <div className='card-dark p-4 mb-3' style={{ border: `1px solid ${pc.color}44` }}>
+      <div className='d-flex justify-content-between align-items-start mb-3'>
+        <div>
+          <div className='d-flex align-items-center gap-2 mb-1'>
+            <span style={{ color: pc.color }}>{pc.icon}</span>
+            <h5 className='fw-bold mb-0'>{booking.computerName}</h5>
+            <Badge style={{ background: pc.colorDim, color: pc.color }}>{booking.computerType}</Badge>
           </div>
+          <p className='text-sub small mb-0'>{booking.hours}h · {Number(booking.totalPrice).toLocaleString()} RSD · {booking.date} {booking.time}h</p>
+        </div>
+        <button className='btn btn-sm btn-outline-danger' onClick={() => onEnd(booking._id)}>Završi</button>
+      </div>
+      <div className='text-center mb-3'>
+        <div style={{ fontSize: '2.8rem', fontWeight: 900, fontFamily: 'monospace', color: secs < 300 ? '#ff6b6b' : pc.color }}>
+          {h}:{m}:{s}
+        </div>
+        <div className='text-sub small'>preostalo vreme</div>
+      </div>
+      <div style={{ height: 8, background: 'rgba(255,255,255,0.07)', borderRadius: 4, overflow: 'hidden' }}>
+        <div style={{ width: `${pct}%`, height: '100%', background: secs < 300 ? '#ff6b6b' : pc.color, borderRadius: 4, transition: 'width 1s linear' }} />
+      </div>
+    </div>
+  );
+};
+
+const BookingScreen = () => {
+  const { userInfo } = useSelector((s) => s.auth);
+  const [tab, setTab] = useState('book');
+  const [step, setStep] = useState(1);
+  const [selectedPc, setSelectedPc] = useState(null);
+  const [hours, setHours] = useState(1);
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [time, setTime] = useState('12:00');
+  const [clientSecret, setClientSecret] = useState(null);
+  const [paying, setPaying] = useState(false);
+
+  const { data: computers, isLoading: loadingPcs } = useGetComputersQuery();
+  const { data: myBookings, isLoading: loadingBookings } = useGetMyBookingsQuery(undefined, { skip: !userInfo });
+  const [createBooking] = useCreateBookingMutation();
+  const [createPaymentIntent] = useCreatePaymentIntentMutation();
+  const [endBooking] = useEndBookingMutation();
+
+  // Kad korisnik uđe na Step 3 (uplata), tražimo od backenda Payment Intent
+  // za TAČNU cenu (backend je računa iz baze, ne veruje frontend iznosu).
+  // Hook mora biti pozvan PRE bilo kog ranog return-a (rules-of-hooks).
+  useEffect(() => {
+    if (step === 3 && selectedPc && !clientSecret) {
+      createPaymentIntent({ computerId: selectedPc._id, hours })
+        .unwrap()
+        .then((res) => setClientSecret(res.clientSecret))
+        .catch((err) => {
+          toast.error(err?.data?.message || 'Greška pri pripremi plaćanja.');
+          setStep(2);
+        });
+    }
+  }, [step, selectedPc, hours]);
+
+  if (!userInfo) return (
+    <div className='text-center py-5'>
+      <div style={{ fontSize: 64 }}>🔐</div>
+      <h3 className='fw-bold mt-3 mb-2'>Prijava potrebna</h3>
+      <p className='text-sub mb-4'>Morate biti prijavljeni da biste rezervisali računar.</p>
+      <Link to='/login?redirect=/booking' className='btn btn-neon border-0 px-4'>Prijavi se →</Link>
+    </div>
+  );
+
+  const pc = selectedPc ? getPcMeta(selectedPc.type) : null;
+  const total = selectedPc ? hours * getPcMeta(selectedPc.type).pricePerHour : 0;
+  const activeBookings = (myBookings || []).filter((b) => b.status === 'aktivna');
+  const historyBookings = (myBookings || []).filter((b) => b.status !== 'aktivna');
+
+  // Poziva se TEK nakon što Stripe potvrdi da je kartica uspešno naplaćena
+  const handleBookingAfterPayment = async (paymentIntentId) => {
+    try {
+      await createBooking({
+        computerId: selectedPc._id,
+        date, time, hours,
+        paymentIntentId,
+      }).unwrap();
+      toast.success(`✅ ${selectedPc.name} rezervisan!`);
+      setStep(1); setSelectedPc(null); setHours(1);
+      setClientSecret(null);
+      setTab('my');
+    } catch (err) {
+      toast.error(err?.data?.message || 'Plaćanje uspelo, ali rezervacija nije sačuvana. Kontaktiraj podršku.');
+    }
+    setPaying(false);
+  };
+
+  const handleEnd = async (id) => {
+    try {
+      await endBooking(id).unwrap();
+      toast.success('Sesija završena!');
+    } catch (err) {
+      toast.error(err?.data?.message || 'Greška');
+    }
+  };
+
+  return (
+    <div>
+      <div style={{ background: 'var(--bg-card)', borderBottom: '1px solid var(--neon-dim)' }}>
+        <Container className='py-5'>
+          <p className='text-uppercase small fw-bold mb-2' style={{ color: 'var(--neon)', letterSpacing: '0.2em' }}>Online rezervacija</p>
+          <h1 className='fw-bold display-5 mb-2'>Rezerviši <span style={{ color: 'var(--neon)' }}>računar</span></h1>
+          <p className='text-sub mb-0'>Odaberi PC, termin i plati online.</p>
+        </Container>
+      </div>
+
+      <Container className='py-5'>
+        <div className='d-flex gap-2 mb-5'>
+          {[
+            { key: 'book', label: 'Nova rezervacija', icon: <FaDesktop /> },
+            { key: 'my', label: `Moje sesije${activeBookings.length ? ` (${activeBookings.length})` : ''}`, icon: <FaClock /> },
+            { key: 'history', label: 'Istorija', icon: '🕐' },
+          ].map((t) => (
+            <button key={t.key} onClick={() => setTab(t.key)}
+              style={{ background: tab === t.key ? 'var(--neon)' : 'rgba(255,255,255,0.05)', border: `1px solid ${tab === t.key ? 'var(--neon)' : 'rgba(255,255,255,0.1)'}`, color: tab === t.key ? '#000' : 'var(--text-sub)', padding: '8px 18px', borderRadius: 8, cursor: 'pointer', fontWeight: tab === t.key ? 700 : 400, display: 'flex', alignItems: 'center', gap: 6 }}>
+              {t.icon} {t.label}
+            </button>
+          ))}
         </div>
 
-        {/* Tabs */}
-        <div className="booking-tabs">
-          <button className={`btab ${activeTab === 'book' ? 'active' : ''}`} onClick={() => { setActiveTab('book'); setStep('select'); setSelected(null); }}>
-            <FaDesktop /> Rezerviši
-          </button>
-          <button className={`btab ${activeTab === 'myTime' ? 'active' : ''}`} onClick={() => setActiveTab('myTime')}>
-            <FaClock /> Moje Vreme
-            {myActiveBooking && <span className="btab-badge">●</span>}
-          </button>
-          <button className={`btab ${activeTab === 'history' ? 'active' : ''}`} onClick={() => setActiveTab('history')}>
-            <FaHistory /> Istorija
-          </button>
-        </div>
-
-        {/* ─── TAB: REZERVIŠI ─── */}
-        {activeTab === 'book' && (
-          <>
-            {step === 'select' && (
-              <div className="booking-select">
-                {/* Filter */}
-                <div className="pc-filter">
-                  {['all', 'premium', 'standard'].map(t => (
-                    <button key={t} className={`filter-btn ${filterType === t ? 'active' : ''}`} onClick={() => setFilterType(t)}>
-                      {t === 'all' ? 'Svi' : t === 'premium' ? '💎 Premium' : '🖥️ Standard'}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Cenovnik */}
-                <div className="price-cards">
-                  <div className="price-card premium-price">
-                    <FaCrown style={{ color: '#a78bfa' }} /> <strong>Premium</strong>
-                    <div className="price-list">
-                      {Object.entries(PRICES.premium).map(([h, p]) => (
-                        <span key={h}>{h}h = {p} RSD</span>
-                      ))}
-                    </div>
+        {/* BOOK TAB */}
+        {tab === 'book' && (
+          <div>
+            {/* Step indicator */}
+            <div className='d-flex align-items-center gap-2 mb-5'>
+              {['Odaberi PC', 'Termin', 'Uplata'].map((s, i) => (
+                <div key={s} className='d-flex align-items-center gap-2'>
+                  <div style={{ width: 28, height: 28, borderRadius: '50%', background: step > i + 1 ? 'var(--neon)' : step === i + 1 ? 'var(--neon)' : 'rgba(255,255,255,0.1)', color: step >= i + 1 ? '#000' : 'var(--text-sub)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.8rem', fontWeight: 700 }}>
+                    {step > i + 1 ? '✓' : i + 1}
                   </div>
-                  <div className="price-card standard-price">
-                    <FaDesktop style={{ color: '#38bdf8' }} /> <strong>Standard</strong>
-                    <div className="price-list">
-                      {Object.entries(PRICES.standard).map(([h, p]) => (
-                        <span key={h}>{h}h = {p} RSD</span>
-                      ))}
-                    </div>
-                  </div>
+                  <span className='small' style={{ color: step === i + 1 ? 'var(--neon)' : 'var(--text-sub)' }}>{s}</span>
+                  {i < 2 && <div style={{ width: 30, height: 1, background: 'rgba(255,255,255,0.1)' }} />}
                 </div>
+              ))}
+            </div>
 
-                {/* Grid računara */}
-                <div className="pc-grid">
-                  {filteredComputers.map(pc => (
-                    <div
-                      key={pc.id}
-                      className={`pc-card ${pc.status} ${pc.type}`}
-                      onClick={() => handleSelect(pc)}
-                    >
-                      <div className="pc-icon">
-                        {pc.type === 'premium' ? <FaCrown /> : <FaDesktop />}
-                      </div>
-                      <div className="pc-name">{pc.name}</div>
-                      <div className="pc-type-badge">{pc.type === 'premium' ? '💎' : '🖥️'}</div>
-                      <div className={`pc-status-dot ${pc.status}`}></div>
-                      <div className="pc-status-label" style={{ color: STATUS_CONFIG[pc.status].color }}>
-                        {STATUS_CONFIG[pc.status].label}
-                      </div>
-                      {pc.status === 'busy' && pc.remaining && (
-                        <div className="pc-remaining">⏱ {formatTime(pc.remaining)}</div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <p className="pc-hint">Klikni na slobodan računar da rezervišeš</p>
-              </div>
+            {/* Step 1 - PC selection */}
+            {step === 1 && (
+              <>
+                <h5 className='fw-bold mb-3'>Odaberi računar</h5>
+                {loadingPcs ? <Loader /> : (
+                  <Row className='g-3 mb-4'>
+                    {(computers || []).map((c) => {
+                      const meta = getPcMeta(c.type);
+                      const free = c.status === 'slobodan';
+                      const selected = selectedPc?._id === c._id;
+                      return (
+                        <Col key={c._id} xs={6} md={4} lg={3}>
+                          <div onClick={() => free && setSelectedPc(c)}
+                            style={{ background: selected ? meta.colorDim : 'rgba(255,255,255,0.03)', border: `1px solid ${selected ? meta.color : free ? 'rgba(255,255,255,0.08)' : 'rgba(255,50,50,0.2)'}`, borderRadius: 12, padding: 16, cursor: free ? 'pointer' : 'not-allowed', opacity: free ? 1 : 0.5, textAlign: 'center', transition: 'all 0.2s' }}>
+                            <div style={{ color: meta.color, fontSize: '1.5rem', marginBottom: 6 }}>{meta.icon}</div>
+                            <div className='fw-bold'>{c.name}</div>
+                            <div className='small' style={{ color: meta.color }}>{c.type}</div>
+                            <div className='mt-2'><Badge bg={free ? 'success' : 'danger'} style={{ fontSize: '0.65rem' }}>{free ? '🟢 Slobodan' : '🔴 Zauzet'}</Badge></div>
+                            <div className='mt-1 text-sub small'>{meta.pricePerHour} RSD/h</div>
+                          </div>
+                        </Col>
+                      );
+                    })}
+                  </Row>
+                )}
+                <button className='btn btn-neon border-0 px-4' disabled={!selectedPc} onClick={() => setStep(2)}>Nastavi →</button>
+              </>
             )}
 
-            {step === 'confirm' && selected && (
-              <div className="booking-confirm">
-                <div className="confirm-card">
-                  <h3>Potvrdi Rezervaciju</h3>
-                  <div className="confirm-pc">
-                    {selected.type === 'premium' ? <FaCrown style={{ color: '#a78bfa', fontSize: '2rem' }} /> : <FaDesktop style={{ color: '#38bdf8', fontSize: '2rem' }} />}
-                    <div>
-                      <div className="confirm-pc-name">{selected.name}</div>
-                      <div className="confirm-pc-type">{selected.type === 'premium' ? '💎 Premium' : '🖥️ Standard'}</div>
-                    </div>
-                  </div>
-
-                  <div className="duration-select">
-                    <label>Trajanje:</label>
-                    <div className="duration-btns">
-                      {DURATION_OPTIONS.map(h => (
-                        <button key={h} className={`dur-btn ${duration === h ? 'active' : ''}`} onClick={() => setDuration(h)}>
-                          {h}h
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="confirm-summary">
-                    <div className="summary-row"><span>Računar</span><span>{selected.name} ({selected.type})</span></div>
-                    <div className="summary-row"><span>Trajanje</span><span>{duration} sat{duration > 1 ? (duration >= 5 ? 'i' : 'a') : ''}</span></div>
-                    <div className="summary-row total"><span>Ukupno</span><span className="total-price">{getPrice()} RSD</span></div>
-                  </div>
-
-                  <div className="confirm-btns">
-                    <button className="btn-cancel" onClick={() => { setStep('select'); setSelected(null); }}>Otkaži</button>
-                    <button className="btn-pay" onClick={() => setStep('payment')}>
-                      <FaCreditCard /> Nastavi na plaćanje
-                    </button>
-                  </div>
+            {/* Step 2 - Termin */}
+            {step === 2 && (
+              <>
+                <h5 className='fw-bold mb-3'>Odaberi termin</h5>
+                <Row className='g-3 mb-4'>
+                  <Col md={4}>
+                    <Form.Label className='small fw-semibold'>Datum</Form.Label>
+                    <Form.Control type='date' className='form-control-dark' value={date} min={new Date().toISOString().split('T')[0]} onChange={(e) => setDate(e.target.value)} />
+                  </Col>
+                  <Col md={4}>
+                    <Form.Label className='small fw-semibold'>Vreme</Form.Label>
+                    <Form.Control type='time' className='form-control-dark' value={time} onChange={(e) => setTime(e.target.value)} />
+                  </Col>
+                  <Col md={4}>
+                    <Form.Label className='small fw-semibold'>Trajanje</Form.Label>
+                    <Form.Select className='form-control-dark' value={hours} onChange={(e) => setHours(Number(e.target.value))}>
+                      {[1,2,3,4,5,6,8,10,12].map((h) => <option key={h} value={h}>{h}h</option>)}
+                    </Form.Select>
+                  </Col>
+                </Row>
+                <div className='card-dark p-4 mb-4' style={{ border: `1px solid ${pc.color}33` }}>
+                  {[['Računar', `${selectedPc.name} · ${selectedPc.type}`], ['Datum', `${date} u ${time}h`], ['Trajanje', `${hours}h`], ['Cena/sat', `${pc.pricePerHour.toLocaleString()} RSD`]].map(([k, v]) => (
+                    <div key={k} className='d-flex justify-content-between mb-2'><span className='text-sub'>{k}:</span><span style={{ color: pc.color }}>{v}</span></div>
+                  ))}
+                  <hr style={{ borderColor: 'rgba(255,255,255,0.08)' }} />
+                  <div className='d-flex justify-content-between'><span className='fw-bold'>Ukupno:</span><span className='fw-black fs-5' style={{ color: pc.color }}>{total.toLocaleString()} RSD</span></div>
                 </div>
-              </div>
+                <div className='d-flex gap-2'>
+                  <button className='btn btn-outline-secondary px-4' onClick={() => setStep(1)}>← Nazad</button>
+                  <button className='btn btn-neon border-0 px-4' onClick={() => setStep(3)}>Nastavi na uplatu →</button>
+                </div>
+              </>
             )}
 
-            {step === 'payment' && (
-              <div className="booking-payment">
-                <div className="payment-card">
-                  <h3><FaCreditCard className="me-2" />Plaćanje</h3>
-                  <div className="pay-amount">{getPrice()} RSD</div>
-
-                  <div className="pay-methods">
-                    <button className={`pay-method ${payMethod === 'card' ? 'active' : ''}`} onClick={() => setPayMethod('card')}>
-                      💳 Kartica
-                    </button>
-                    <button className={`pay-method ${payMethod === 'cash' ? 'active' : ''}`} onClick={() => setPayMethod('cash')}>
-                      💵 Gotovina na licu mesta
-                    </button>
-                    <button className={`pay-method ${payMethod === 'crypto' ? 'active' : ''}`} onClick={() => setPayMethod('crypto')}>
-                      ₿ Kripto
-                    </button>
-                  </div>
-
-                  {payMethod === 'card' && (
-                    <div className="card-form">
-                      <input
-                        className="pay-input"
-                        placeholder="Broj kartice (1234 5678 9012 3456)"
-                        value={cardNum}
-                        onChange={e => setCardNum(e.target.value.replace(/\D/g, '').slice(0, 16).replace(/(.{4})/g, '$1 ').trim())}
-                        maxLength={19}
+            {/* Step 3 - Uplata (Stripe) */}
+            {step === 3 && (
+              <Row className='g-4'>
+                <Col md={7}>
+                  {clientSecret ? (
+                    <Elements stripe={stripePromise} options={{ clientSecret }}>
+                      <StripeCheckoutForm
+                        total={total}
+                        clientSecret={clientSecret}
+                        onSuccess={handleBookingAfterPayment}
+                        paying={paying}
+                        setPaying={setPaying}
                       />
-                      <div style={{ display: 'flex', gap: '12px' }}>
-                        <input className="pay-input" placeholder="MM/GG" style={{ flex: 1 }} />
-                        <input className="pay-input" placeholder="CVV" style={{ flex: 1 }} />
-                      </div>
-                      <input className="pay-input" placeholder="Ime vlasnika" />
+                    </Elements>
+                  ) : (
+                    <div className='card-dark p-4 text-center'>
+                      <Loader />
+                      <p className='text-sub small mt-2 mb-0'>Priprema sigurnog plaćanja...</p>
                     </div>
                   )}
-
-                  {payMethod === 'cash' && (
-                    <div className="cash-info">
-                      <FaCoins style={{ fontSize: '2rem', color: '#f59e0b', marginBottom: '8px' }} />
-                      <p>Uplati <strong>{getPrice()} RSD</strong> na kasi kada dođeš u igraonicu.<br />Rezervacija je aktiva narednih <strong>30 minuta</strong>.</p>
-                    </div>
-                  )}
-
-                  {payMethod === 'crypto' && (
-                    <div className="cash-info">
-                      <div style={{ fontSize: '2rem', marginBottom: '8px' }}>₿</div>
-                      <p>BTC adresa: <code style={{ color: 'var(--neon-cyan)', fontSize: '0.75rem' }}>bc1q...gamezone</code><br />ETH: <code style={{ color: '#a78bfa', fontSize: '0.75rem' }}>0x742d...GameZone</code></p>
-                    </div>
-                  )}
-
-                  <div className="confirm-btns">
-                    <button className="btn-cancel" onClick={() => setStep('confirm')}>Nazad</button>
-                    <button className="btn-pay" onClick={handlePayment}>
-                      ✅ Potvrdi i Rezerviši
-                    </button>
+                </Col>
+                <Col md={5}>
+                  <div className='card-dark p-4' style={{ border: `1px solid ${pc.color}33` }}>
+                    <h6 className='fw-bold mb-3'>Pregled</h6>
+                    <div className='d-flex justify-content-between mb-2'><span className='text-sub small'>{selectedPc.name}</span><span style={{ color: pc.color }}>{pc.pricePerHour} RSD/h</span></div>
+                    <div className='d-flex justify-content-between mb-2'><span className='text-sub small'>Trajanje</span><span>{hours}h</span></div>
+                    <hr style={{ borderColor: 'rgba(255,255,255,0.08)' }} />
+                    <div className='d-flex justify-content-between'><span className='fw-bold'>Ukupno</span><span className='fw-black' style={{ color: pc.color }}>{total.toLocaleString()} RSD</span></div>
+                    <div className='mt-3 p-2 text-center' style={{ background: 'rgba(0,255,136,0.05)', borderRadius: 8, fontSize: '0.75rem', color: 'var(--text-sub)' }}>🔒 Stripe sigurno plaćanje</div>
                   </div>
-                </div>
-              </div>
-            )}
-
-            {step === 'success' && (
-              <div className="booking-success">
-                <div className="success-icon">🎮</div>
-                <h2>Rezervacija Uspešna!</h2>
-                <p>Računar <strong>{myActiveBooking?.pc}</strong> je rezervisan na <strong>{myActiveBooking?.hours} sat{myActiveBooking?.hours > 1 ? 'a' : ''}</strong>.</p>
-                <p style={{ color: '#b0b8d0' }}>Prati preostalo vreme u tabu <strong>Moje Vreme</strong>.</p>
-                <button className="btn-pay" onClick={() => { setStep('select'); setSelected(null); }}>
-                  Nova Rezervacija
-                </button>
-              </div>
-            )}
-          </>
-        )}
-
-        {/* ─── TAB: MOJE VREME ─── */}
-        {activeTab === 'myTime' && (
-          <div className="my-time">
-            {myActiveBooking ? (
-              <div className="active-booking-card">
-                <div className="ab-header">
-                  <span className="ab-live">● AKTIVNO</span>
-                  <span style={{ color: '#b0b8d0' }}>{myActiveBooking.date} u {myActiveBooking.time}</span>
-                </div>
-                <div className="ab-pc">
-                  {myActiveBooking.type === 'premium' ? <FaCrown style={{ color: '#a78bfa', fontSize: '2.5rem' }} /> : <FaDesktop style={{ color: '#38bdf8', fontSize: '2.5rem' }} />}
-                  <div>
-                    <div style={{ fontSize: '1.8rem', fontWeight: 700, color: '#fff' }}>{myActiveBooking.pc}</div>
-                    <div style={{ color: '#8899cc' }}>{myActiveBooking.type === 'premium' ? '💎 Premium' : '🖥️ Standard'}</div>
-                  </div>
-                </div>
-
-                <div className="ab-time-display">
-                  <div className="ab-remaining">{formatTime(myActiveBooking.remaining)}</div>
-                  <div style={{ color: '#8899cc', fontSize: '0.9rem' }}>preostalo</div>
-                </div>
-
-                <div className="ab-progress-bar">
-                  <div className="ab-progress-fill" style={{ width: `${progressPercent}%` }}></div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#8899cc', fontSize: '0.8rem', marginTop: '6px' }}>
-                  <span>Iskorišćeno: {formatTime(myActiveBooking.hours * 60 - myActiveBooking.remaining)}</span>
-                  <span>Ukupno: {myActiveBooking.hours}h</span>
-                </div>
-
-                <div className="ab-extend">
-                  <button className="btn-extend" onClick={() => {
-                    setMyActiveBooking(prev => ({ ...prev, remaining: prev.remaining + 60, hours: prev.hours + 1 }));
-                  }}>
-                    ⏱ Prodуži za 1h ({PRICES[myActiveBooking.type][1]} RSD)
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="no-booking">
-                <FaClock style={{ fontSize: '3rem', color: '#8899cc', marginBottom: '16px' }} />
-                <h4 style={{ color: '#b0b8d0' }}>Nema aktivne rezervacije</h4>
-                <p style={{ color: '#8899cc' }}>Rezerviši računar u tabu "Rezerviši"</p>
-                <button className="btn-pay" onClick={() => setActiveTab('book')}>Rezerviši Sada</button>
-              </div>
+                  <button className='btn btn-outline-secondary w-100 mt-3' onClick={() => { setStep(2); setClientSecret(null); }}>← Nazad</button>
+                </Col>
+              </Row>
             )}
           </div>
         )}
 
-        {/* ─── TAB: ISTORIJA ─── */}
-        {activeTab === 'history' && (
-          <div className="booking-history">
-            {history.length === 0 ? (
-              <div className="no-booking">
-                <FaHistory style={{ fontSize: '3rem', color: '#8899cc', marginBottom: '16px' }} />
-                <p style={{ color: '#8899cc' }}>Nema istorije rezervacija</p>
-              </div>
-            ) : (
-              <div className="history-list">
-                {history.map(h => (
-                  <div key={h.id} className="history-item">
-                    <div className="hi-icon">
-                      {h.type === 'premium' ? <FaCrown style={{ color: '#a78bfa' }} /> : <FaDesktop style={{ color: '#38bdf8' }} />}
-                    </div>
-                    <div className="hi-info">
-                      <div className="hi-pc">{h.pc} <span className={`hi-badge ${h.type}`}>{h.type}</span></div>
-                      <div className="hi-date">{h.date} u {h.time} · {h.hours}h</div>
-                    </div>
-                    <div className="hi-paid">{h.paid} RSD</div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+        {/* MY SESSIONS TAB */}
+        {tab === 'my' && (
+          loadingBookings ? <Loader /> : activeBookings.length === 0 ? (
+            <div className='text-center py-5'>
+              <div style={{ fontSize: 56 }}>⏰</div>
+              <p className='text-sub mt-3'>Nemaš aktivnih rezervacija.</p>
+              <button className='btn btn-neon border-0 mt-2' onClick={() => setTab('book')}>Rezerviši računar →</button>
+            </div>
+          ) : (
+            activeBookings.map((b) => <Timer key={b._id} booking={b} onEnd={handleEnd} />)
+          )
+        )}
+
+        {/* HISTORY TAB */}
+        {tab === 'history' && (
+          loadingBookings ? <Loader /> : historyBookings.length === 0 ? (
+            <div className='text-center py-5'><div style={{ fontSize: 56 }}>🕐</div><p className='text-sub mt-3'>Nema istorije rezervacija.</p></div>
+          ) : (
+            <div className='card-dark p-0' style={{ overflow: 'hidden' }}>
+              <table className='table mb-0' style={{ color: 'var(--text)' }}>
+                <thead style={{ background: 'rgba(255,255,255,0.04)' }}>
+                  <tr>
+                    <th className='px-4 py-3 text-sub'>Računar</th>
+                    <th className='px-4 py-3 text-sub'>Datum</th>
+                    <th className='px-4 py-3 text-sub'>Trajanje</th>
+                    <th className='px-4 py-3 text-sub'>Cena</th>
+                    <th className='px-4 py-3 text-sub'>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historyBookings.map((b) => (
+                    <tr key={b._id} style={{ borderColor: 'rgba(255,255,255,0.05)' }}>
+                      <td className='px-4 py-3'>{b.computerName} <span className='text-sub small'>({b.computerType})</span></td>
+                      <td className='px-4 py-3 text-sub'>{b.date} {b.time}h</td>
+                      <td className='px-4 py-3'>{b.hours}h</td>
+                      <td className='px-4 py-3' style={{ color: 'var(--neon)', fontWeight: 700 }}>{Number(b.totalPrice).toLocaleString()} RSD</td>
+                      <td className='px-4 py-3'><Badge bg={b.status === 'završena' ? 'secondary' : 'danger'}>{b.status}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         )}
       </Container>
     </div>
   );
-}
+};
+
+export default BookingScreen;
